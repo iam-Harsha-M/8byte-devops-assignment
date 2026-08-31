@@ -1,0 +1,5 @@
+aws_region  = "ap-south-1"
+project_name = "8byte"
+environment = "dev"
+db_username = "appuser"
+db_password = "CHANGE_ME"

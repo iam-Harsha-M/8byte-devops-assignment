@@ -1,0 +1,118 @@
+pipeline {
+  agent any
+
+  environment {
+    AWS_REGION       = 'ap-south-1'
+    ECR_REPOSITORY   = 'REPLACE_ECR_REPOSITORY'
+    IMAGE_TAG        = "${BUILD_NUMBER}"
+    IMAGE_URI        = ""
+    HELM_CHART       = 'helm/8byte-app'
+    STAGING_VALUES   = 'helm/8byte-app/environments/staging-values.yaml'
+    PROD_VALUES      = 'helm/8byte-app/environments/production-values.yaml'
+  }
+
+  stages {
+    stage('Checkout') {
+      steps { checkout scm }
+    }
+
+    stage('Unit Tests') {
+      steps {
+        sh '''
+          python3 -m venv .venv
+          . .venv/bin/activate
+          pip install -r app/requirements.txt
+          pytest app/tests -q
+        '''
+      }
+    }
+
+    stage('SonarQube Analysis') {
+      steps {
+        withSonarQubeEnv('sonarqube') {
+          sh '''
+            sonar-scanner \
+              -Dsonar.projectKey=8byte-devops-assignment \
+              -Dsonar.sources=app \
+              -Dsonar.tests=app/tests \
+              -Dsonar.python.version=3
+          '''
+        }
+      }
+    }
+
+    stage('SonarQube Quality Gate') {
+      steps {
+        timeout(time: 5, unit: 'MINUTES') {
+          waitForQualityGate abortPipeline: true
+        }
+      }
+    }
+
+    stage('Trivy Filesystem Scan') {
+      steps {
+        sh 'trivy fs --exit-code 1 --severity HIGH,CRITICAL --no-progress .'
+      }
+    }
+
+    stage('Docker Build') {
+      steps {
+        script {
+          env.IMAGE_URI = "${ECR_REPOSITORY}:${IMAGE_TAG}"
+          sh 'docker build -t $IMAGE_URI app/'
+        }
+      }
+    }
+
+    stage('Trivy Image Scan') {
+      steps {
+        sh 'trivy image --exit-code 1 --severity HIGH,CRITICAL --no-progress $IMAGE_URI'
+      }
+    }
+
+    stage('Push Image to ECR') {
+      steps {
+        sh '''
+          aws ecr get-login-password --region $AWS_REGION | docker login --username AWS --password-stdin $(echo $ECR_REPOSITORY | cut -d/ -f1)
+          docker push $IMAGE_URI
+        '''
+      }
+    }
+
+    stage('Update Staging Helm Values') {
+      steps {
+        sh '''
+          sed -i "s|tag:.*|tag: \"${IMAGE_TAG}\"|" $STAGING_VALUES
+          git config user.email "jenkins@local"
+          git config user.name "jenkins"
+          git add $STAGING_VALUES
+          git commit -m "ci: update staging image to ${IMAGE_TAG}" || true
+          git push origin HEAD:main
+        '''
+      }
+    }
+
+    stage('Production Approval') {
+      steps {
+        input message: 'Approve production deployment?', ok: 'Deploy'
+      }
+    }
+
+    stage('Update Production Helm Values') {
+      steps {
+        sh '''
+          sed -i "s|tag:.*|tag: \"${IMAGE_TAG}\"|" $PROD_VALUES
+          git add $PROD_VALUES
+          git commit -m "release: update production image to ${IMAGE_TAG}" || true
+          git push origin HEAD:main
+        '''
+      }
+    }
+  }
+
+  post {
+    failure {
+      echo 'Pipeline failed. Add Slack/email notification here using Jenkins credentials.'
+    }
+  }
+}

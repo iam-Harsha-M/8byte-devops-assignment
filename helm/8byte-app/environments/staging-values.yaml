@@ -1,0 +1,7 @@
+replicaCount: 1
+image:
+  repository: CHANGE_ME.dkr.ecr.ap-south-1.amazonaws.com/8byte-app
+  tag: latest
+autoscaling:
+  minReplicas: 1
+  maxReplicas: 3

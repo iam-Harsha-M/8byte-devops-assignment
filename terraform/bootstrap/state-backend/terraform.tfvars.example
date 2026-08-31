@@ -1,0 +1,3 @@
+aws_region        = "ap-south-1"
+state_bucket_name = "replace-with-unique-8byte-tf-state"
+lock_table_name   = "8byte-terraform-lock"
